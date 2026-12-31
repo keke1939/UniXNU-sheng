@@ -71,6 +71,7 @@ extern "C" void IOLockUnlock(IOLock *);
 extern "C" uint64_t sheng_cpu_idle_mach(int);
 extern "C" int host_sysctl_test(void);
 extern "C" int host_sysctl_lut_test(void);
+extern "C" int host_sysctl_cpu_sched_test(void);
 
 #include "../CpuFreqProbe.cpp"
 
@@ -494,6 +495,36 @@ static void checkNoMmioRead() {
     CHECK(coherentSnapshot(snapshot()));
     CHECK(host_sysctl_test() == 0);
     CHECK(host_sysctl_lut_test() == 0);
+    CHECK(host_sysctl_cpu_sched_test() == 0);
+    {
+        // kern.unixnu_cpu_sched is a cached read: no EPSS/L3 MMIO, NUL-terminated, and it reports
+        // the full recommended-core mask and both hardware/upper-limit tower frequencies.
+        char untouched[8];
+        std::memset(untouched, 0x5a, sizeof untouched);
+        CHECK(sheng_cpufreq_sched_text(nullptr, 252) == 0);
+        CHECK(sheng_cpufreq_sched_text(untouched + 2, 0) == 0);
+        CHECK(untouched[0] == 0x5a && untouched[1] == 0x5a && untouched[2] == 0x5a);
+        const uint32_t savedMask = __atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE);
+        const uint32_t savedChanges = __atomic_load_n(&gAppliedRecChanges, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&gAppliedRecMask, SHENG_CPU_MASK_ALL, __ATOMIC_RELEASE);
+        __atomic_store_n(&gAppliedRecChanges, 3u, __ATOMIC_RELEASE);
+        char text[256];
+        const size_t length = sheng_cpufreq_sched_text(text, sizeof text);
+        CHECK(length > 1 && length <= sizeof text && text[length - 1] == '\0');
+        CHECK(std::strlen(text) + 1 == length);
+        const std::string sched(text);
+        CHECK(sched.find("d0=") == 0);
+        CHECK(sched.find(" d1=") != std::string::npos);
+        CHECK(sched.find(" d2=") != std::string::npos);
+        CHECK(sched.find("MHz l3=") != std::string::npos);
+        CHECK(sched.find("rec_mask=0xff") != std::string::npos);
+        CHECK(sched.find("rec_chg=3") != std::string::npos);
+        CHECK(sched.find("d2_busy=") != std::string::npos);
+        CHECK(sheng_cpufreq_sched_text(untouched + 2, 1) == 1);
+        CHECK(untouched[2] == '\0' && untouched[1] == 0x5a && untouched[3] == 0x5a);
+        __atomic_store_n(&gAppliedRecMask, savedMask, __ATOMIC_RELEASE);
+        __atomic_store_n(&gAppliedRecChanges, savedChanges, __ATOMIC_RELEASE);
+    }
     checkLutCopyBounds();
     CHECK(gMapAttempts == mappings && native_cpufreq_count == 0 && native_cpufreq_ring == nullptr);
     for (unsigned d = 0; d < 3; ++d) gDomain[d].va = saved[d];

@@ -25,4 +25,5 @@ sheng-process-exit-log.patch
 sheng-platform-sleep.patch
 sheng-psci-idle.patch
 sheng-cpu-sched-ccidx.patch
+sheng-cpu-upmigrate.patch
 sheng-tmp-dyld-initial-page-workaround.patch

@@ -1,0 +1,177 @@
+# sheng: anti-decay cluster up-migration for the Edge scheduler on a two- or three-cluster topology.
+#
+# A timeshared thread's sched_pri decays below its base_pri, so the placement and reschedule
+# decisions can leave a single-core default/foreground load parked on the A510 E cluster while
+# a faster cluster has a recommended idle core. This patch adds the missing gates on top of
+# zzyf-sheng-amp.patch, zzzzzzzzzzz-sheng-edge-matrix.patch, sheng-edge-prime-cpu.patch and
+# sheng-cpu-sched-ccidx.patch:
+#   - sheng_sched_thread_prime_role() also honours base_pri >= BASEPRI_FOREGROUND.
+#   - choose_processor() starts default-and-higher threads at the P cluster and walks the
+#     processor sets in descending order (P -> M -> E) instead of staying on the decayed pset.
+#   - csw_check_locked() returns AST_PREEMPT early when a faster cluster has an idle core.
+#   - thread_select() forces the re-dispatch through the same gate.
+# Balanced Low Power Mode (sheng_sched_low_power) still keeps DEFAULT work off Prime X3 by
+# requiring an idle non-prime P core, so power policy is not overridden.
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -359,7 +359,8 @@
+ 		return 2u;
+ 	}
+ #endif
+-	if (thread->sched_pri >= BASEPRI_FOREGROUND) {
++	/* Anti-decay: a foreground thread whose timeshare priority has decayed keeps its role. */
++	if (thread->sched_pri >= BASEPRI_FOREGROUND || thread->base_pri >= BASEPRI_FOREGROUND) {
+ 		return 1u;
+ 	}
+ 	return 0u;
+@@ -502,6 +503,68 @@
+ 	return lsb_first(map);
+ }
+ 
++#if __AMP__ && CONFIG_SCHED_EDGE
++/*
++ * sheng: anti-decay cluster up-migration. A timeshared thread's sched_pri decays over its
++ * quantum, but its base_pri still records what the thread is for. Without this gate a
++ * single-core load can stay parked on the A510 E cluster (or on an M core of a three-cluster
++ * topology) while a faster cluster has a recommended idle core, because placement runs from
++ * the decayed sched_pri. Keep default-and-higher threads on the highest available cluster,
++ * and let csw_check_locked()/thread_select() preempt a thread that is still on a slower one.
++ * Balanced Low Power Mode (sheng_sched_low_power) still keeps DEFAULT work off Prime X3 by
++ * requiring an idle non-prime P core in that mode.
++ */
++static inline bool
++sheng_thread_should_upmigrate(processor_t processor, thread_t thread)
++{
++	if (processor == PROCESSOR_NULL || processor->processor_set == PROCESSOR_SET_NULL ||
++	    thread == THREAD_NULL || (thread->state & TH_IDLE) != 0 ||
++	    thread->bound_processor != PROCESSOR_NULL ||
++	    thread->sched_pri >= BASEPRI_RTQUEUES) {
++		return false;
++	}
++	if (thread->base_pri < BASEPRI_DEFAULT && thread->sched_pri < BASEPRI_DEFAULT) {
++		return false;
++	}
++	processor_set_t pset = processor->processor_set;
++	if (pset->pset_type == PSET_AMP_P) {
++		return false;
++	}
++	const uint32_t low_power = __atomic_load_n(&sheng_sched_low_power, __ATOMIC_RELAXED);
++	/* Pick the fastest other cluster with a recommended idle core (P > M > E). */
++	processor_set_t best = PROCESSOR_SET_NULL;
++	int best_rank = -1;
++	for (pset_id_t id = 0; id < sched_num_psets; id++) {
++		processor_set_t cand = pset_array[id];
++		if (cand == PROCESSOR_SET_NULL || cand == pset) {
++			continue;
++		}
++#if HAS_MCORE
++		const int rank = (cand->pset_type == PSET_AMP_P) ? 2 :
++		    ((cand->pset_type == PSET_AMP_M) ? 1 : 0);
++#else
++		const int rank = (cand->pset_type == PSET_AMP_P) ? 1 : 0;
++#endif
++		if (rank <= best_rank) {
++			continue;
++		}
++		uint64_t idle = cand->cpu_state_map[PROCESSOR_IDLE] & cand->recommended_bitmask;
++		if (cand->pset_type == PSET_AMP_P && low_power != 0 &&
++		    sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
++		    thread->sched_pri <= BASEPRI_DEFAULT && thread->base_pri <= BASEPRI_DEFAULT) {
++			/* Do not wake Prime X3 for DEFAULT work under Balanced Low Power Mode. */
++			idle &= ~(1ULL << sheng_edge_prime_cpu);
++		}
++		if (idle == 0) {
++			continue;
++		}
++		best = cand;
++		best_rank = rank;
++	}
++	return best != PROCESSOR_SET_NULL;
++}
++#endif
++
+ #define         SCHED_POLL_YIELD_SHIFT          4               /* 1/16 */
+ int             sched_poll_yield_shift = SCHED_POLL_YIELD_SHIFT;
+ 
+@@ -2920,6 +2983,13 @@
+ 		bool bound_elsewhere     = thread->bound_processor != PROCESSOR_NULL && thread->bound_processor != processor;
+ 
+ 		bool avoid_processor     = !is_yielding && SCHED(avoid_processor_enabled) && SCHED(thread_avoid_processor)(processor, thread, *reason);
++
++#if __AMP__ && CONFIG_SCHED_EDGE
++		/* Force a re-dispatch when a faster cluster has an idle recommended core. */
++		if (!avoid_processor && !is_yielding && sheng_thread_should_upmigrate(processor, thread)) {
++			avoid_processor = true;
++		}
++#endif
+ 
+ 		bool ok_to_run_realtime_thread = sched_ok_to_run_realtime_thread(pset, processor, true);
+ 
+@@ -5449,6 +5519,30 @@
+ 	processor_set_t nset;
+ 
+ 	assert3u(thread->sched_pri, <=, MAXPRI);
++
++#if __AMP__ && CONFIG_SCHED_EDGE
++	/*
++	 * Start the default-and-higher search at the P cluster even when the Edge placement
++	 * chose the E cluster for the decayed sched_pri. The walk below then descends
++	 * P -> M -> E (processor set ids are created in cluster order) so a single-core load
++	 * cannot be stuck on A510 while P or M capacity is idle.
++	 */
++	bool desc_pset_walk = false;
++	if (sheng_edge_prime_cpu >= 0 && sheng_edge_prime_cpu < 64 &&
++	    thread->bound_processor == PROCESSOR_NULL &&
++	    (thread->base_pri >= BASEPRI_DEFAULT || thread->sched_pri >= BASEPRI_DEFAULT)) {
++		processor_t prime_proc = processor_array[sheng_edge_prime_cpu];
++		if (prime_proc != PROCESSOR_NULL && prime_proc->processor_set != PROCESSOR_SET_NULL &&
++		    prime_proc->is_recommended) {
++			if (prime_proc->processor_set != pset) {
++				pset = change_locked_pset(pset, prime_proc->processor_set);
++				starting_pset = pset;
++				processor = PROCESSOR_NULL;
++			}
++			desc_pset_walk = (pset->pset_id > 0);
++		}
++	}
++#endif
+ 
+ 	/*
+ 	 * At this point, we may have a processor hint, and we may have
+@@ -5768,7 +5862,17 @@
+ 		 * should already have considered idle CPUs and loads to decide the starting_pset;
+ 		 * which means that this loop can be short-circuted.
+ 		 */
++#if __AMP__
++		if (desc_pset_walk && pset->pset_id > 0) {
++			nset = pset_array[pset->pset_id - 1];
++		} else if (desc_pset_walk) {
++			nset = starting_pset;
++		} else {
++			nset = starting_pset;
++		}
++#else
+ 		nset = starting_pset;
++#endif
+ #else /* CONFIG_SCHED_EDGE */
+ 		nset = next_pset(pset);
+ #endif /* CONFIG_SCHED_EDGE */
+@@ -6246,6 +6350,17 @@
+ 		return check_reason | AST_PREEMPT;
+ 	}
+ 
++#if __AMP__ && CONFIG_SCHED_EDGE
++	/*
++	 * Anti-decay early short-circuit: before the timer/SMT/SFI tests, preempt when a
++	 * default-and-higher thread still sits on a slower cluster while a faster one has
++	 * a recommended idle core. This is the csw gate paired with the placement gates.
++	 */
++	if (sheng_thread_should_upmigrate(processor, thread)) {
++		return check_reason | AST_PREEMPT;
++	}
++#endif
++
+ #if CONFIG_SCHED_SMT
+ 	/*
+ 	 * Even though we could continue executing on this processor, a

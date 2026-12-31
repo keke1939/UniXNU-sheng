@@ -535,6 +535,21 @@ static const char d_cpufreq[] __attribute__((unused, section("__DATA_CONST,__con
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpufreq, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_cpufreq, "A",
             d_cpufreq);
 
+// Live scheduler and frequency telemetry cached by the CPU governor; reading never polls hardware.
+extern size_t sheng_cpufreq_sched_text(char *, size_t) __attribute__((weak_import));
+static int unixnu_cpu_sched SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!sheng_cpufreq_sched_text) return ENOTSUP;
+  char text[256];
+  const size_t length = sheng_cpufreq_sched_text(text, sizeof text);
+  if (!length) return ENOTSUP;
+  return SYSCTL_OUT(req, text, length);
+}
+static const char d_cpu_sched[] __attribute__((unused, section("__DATA_CONST,__const"))) =
+    "Cached CPU cluster towers, L3, memory tier, recommended-core mask and Prime busy state";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_cpu_sched, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_cpu_sched, "A",
+            d_cpu_sched);
+
 // Raw LUT rows are returned from the lock-protected cache; this read path never touches EPSS.
 extern size_t sheng_cpufreq_lut_snapshot_copy(void *, size_t) __attribute__((weak_import));
 static int unixnu_cpufreq_lut SYSCTL_HANDLER_ARGS {

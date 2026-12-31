@@ -83,6 +83,17 @@ int host_sysctl_lut_test(void) {
   if (snapshot.version != SHENG_CPUFREQ_LUT_VERSION || snapshot.byte_size != sizeof snapshot) return 4;
   return 0;
 }
+int host_sysctl_cpu_sched_test(void) {
+  if (host_flags_unixnu_cpu_sched != (CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED)) return 1;
+  struct sysctl_req req = {0};
+  if (host_handler_unixnu_cpu_sched(0, 0, 0, &req)) return 2;
+  if (req.data != host_output || req.length != host_length || !host_length) return 3;
+  if (host_output[host_length - 1] != '\0') return 4;
+  if (strlen(host_output) + 1 != host_length) return 5;
+  if (strstr(host_output, "d0=") == NULL || strstr(host_output, "d2=") == NULL) return 6;
+  if (strstr(host_output, "rec_mask=0x") == NULL) return 7;
+  return 0;
+}
 '''
     return prefix + production + suffix
 

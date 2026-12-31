@@ -308,6 +308,7 @@ bool gEShedEnabled = true;
 unsigned gGoldShedMode = 1u;
 bool gD2ShedTurbo = false;
 uint32_t gAppliedRecMask = SHENG_CPU_MASK_ALL;
+uint32_t gAppliedRecChanges = 0u;
 volatile uint32_t gAppliedPsciParkedMask = 0u;
 uint32_t gD1LmhCapKHz = 2323200u;
 int gMemThermalActive = 0;
@@ -901,6 +902,7 @@ void quiesceForSleep() {
         &sched_perfcontrol_update_recommended_cores && armInitDone) {
         sched_perfcontrol_update_recommended_cores(SHENG_CPU_MASK_ALL);
         __atomic_store_n(&gAppliedRecMask, SHENG_CPU_MASK_ALL, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&gAppliedRecChanges, 1u, __ATOMIC_RELEASE);
     }
 }
 
@@ -1427,6 +1429,7 @@ void governorThread(void *, wait_result_t) {
                 sched_perfcontrol_update_recommended_cores(effectiveRecMask);
                 curRecMask = effectiveRecMask;
                 __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&gAppliedRecChanges, 1u, __ATOMIC_RELEASE);
             }
             if (wantPsciParkedMask != curPsciParkedMask) {
                 if (&armcpu_psci_set_parked_mask) armcpu_psci_set_parked_mask(wantPsciParkedMask);
@@ -1443,6 +1446,7 @@ void governorThread(void *, wait_result_t) {
                 sched_perfcontrol_update_recommended_cores(effectiveRecMask);
                 curRecMask = effectiveRecMask;
                 __atomic_store_n(&gAppliedRecMask, curRecMask, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&gAppliedRecChanges, 1u, __ATOMIC_RELEASE);
             }
             if (spiParked && !sleepingNow && &armcpu_spi_park_to_boot) {
                 if (armcpu_spi_park_to_boot(0) == 0) spiParked = false;
@@ -1552,6 +1556,35 @@ extern "C" size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity) {
         s.cpuBusyPm[0], s.cpuBusyPm[1], s.cpuBusyPm[2], s.cpuBusyPm[3],
         s.cpuBusyPm[4], s.cpuBusyPm[5], s.cpuBusyPm[6], s.cpuBusyPm[7]);
     return n < capacity ? n + 1 : capacity; // Include the NUL for CTLTYPE_STRING and size-only sysctl queries.
+}
+
+/*
+ * Compact scheduler telemetry exported as kern.unixnu_cpu_sched. It mirrors the uke board's
+ * format: dN=<hardware state>/<governor vote>MHz, L3 voted/max MHz, memory BCM tier, the
+ * scheduler recommended-core mask and its change count, and d2 (Prime X3) busy per mille.
+ * The read path copies the cached snapshot under its lock and never touches EPSS or RSC MMIO.
+ */
+extern "C" size_t sheng_cpufreq_sched_text(char *out, size_t capacity) {
+    if (!out || !capacity) return 0;
+    CpuSnapshot s = {};
+    if (IOLock *lock = __atomic_load_n(&gSnapshotLock, __ATOMIC_ACQUIRE)) {
+        IOLockLock(lock);
+        s = gSnapshot;
+        IOLockUnlock(lock);
+    }
+    const uint32_t recMask = __atomic_load_n(&gAppliedRecMask, __ATOMIC_ACQUIRE);
+    const uint32_t recChanges = __atomic_load_n(&gAppliedRecChanges, __ATOMIC_ACQUIRE);
+    static const char kFmtSched[] CF_RO_CONST =
+        "d0=%u/%uMHz d1=%u/%uMHz d2=%u/%uMHz l3=%u/%uMHz mem_tier=%u rec_mask=0x%02x rec_chg=%u d2_busy=%u";
+    const int n = snprintf(out, capacity, kFmtSched,
+        s.domain[0].stateKHz / 1000u, s.domain[0].voteKHz / 1000u,
+        s.domain[1].stateKHz / 1000u, s.domain[1].voteKHz / 1000u,
+        s.domain[2].stateKHz / 1000u, s.domain[2].voteKHz / 1000u,
+        s.l3.voteKHz / 1000u, s.l3.lutMaxKHz / 1000u,
+        s.memBcm.tier, recMask & 0xffu, recChanges, s.domain[2].busyPm);
+    if (n <= 0) return 0;
+    const size_t length = (size_t)n < capacity ? (size_t)n : capacity - 1;
+    return length + 1; // Include the NUL for CTLTYPE_STRING.
 }
 
 extern "C" size_t sheng_cpufreq_lut_snapshot_copy(void *out, size_t capacity) {
@@ -1710,6 +1743,7 @@ extern "C" void sheng_cpufreq_probe(void) {
     if (!gLock) return;
     gMemBcmLock = IOLockAlloc();
     __atomic_store_n(&gAppliedRecMask, SHENG_CPU_MASK_ALL, __ATOMIC_RELEASE);
+    __atomic_store_n(&gAppliedRecChanges, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&gAppliedPsciParkedMask, 0u, __ATOMIC_RELEASE);
     for (unsigned d = 0; d < SHENG_CPUFREQ_LUT_DOMAINS; ++d)
         gRawLutSnapshot.domain[d].duplicate_frequency_index = SHENG_CPUFREQ_LUT_NO_DUPLICATE_INDEX;
