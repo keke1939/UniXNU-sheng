@@ -53,6 +53,10 @@ on:
         description: "Required SHA-256 when data_seed_url is supplied"
         type: string
         default: ""
+      build_root:
+        description: "Build userdata-root.img from Apple IPSW and upload it compressed (macOS 27.3 first install)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -353,6 +357,33 @@ jobs:
             args+=(--init-data)
           fi
           scripts/package.sh "${args[@]}"
+
+      - name: build userdata root image
+        if: inputs.build_root && inputs.os == 'macos' && steps.refs.outputs.effective_page == '16k'
+        working-directory: UniXNU
+        env:
+          IPSW_URL: "https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
+        run: |
+          set -euo pipefail
+          ./unixnu build userdata -D ../device --os macos-27 --ipsw "$IPSW_URL" --dry-run
+          ./unixnu build userdata -D ../device --os macos-27 --ipsw "$IPSW_URL"
+          ROOT_DIR="out/sheng/macos-27.3-26C5035r/sheng_macos/userdata"
+          ls -lh "$ROOT_DIR"
+          zstd -T0 -3 -f "$ROOT_DIR/userdata-root.img" -o "$ROOT_DIR/userdata-root.img.zst"
+          sha256sum "$ROOT_DIR/userdata-root.img" "$ROOT_DIR/userdata-root.img.zst" "$ROOT_DIR/userdata-root.json" | tee "$ROOT_DIR/SHA256SUMS"
+          df -h .
+
+      - name: upload root image
+        if: inputs.build_root && inputs.os == 'macos' && steps.refs.outputs.effective_page == '16k' && hashFiles('UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata/userdata-root.img.zst') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: root-macos-16k-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata/userdata-root.img.zst
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata/userdata-root.json
+            UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/userdata/SHA256SUMS
 
       - uses: actions/cache/save@v4
         if: always() && steps.refs.outputs.uses_seed == 'true' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
