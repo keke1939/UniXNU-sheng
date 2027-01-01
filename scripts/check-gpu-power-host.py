@@ -387,6 +387,10 @@ for needle in (
     'unixnu_gpu_llcc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED',
     'fail=%u/0x%x/0x%x',
     'temp=na early_wakes=%u therm_caps=%u',
+    'unixnu_dpu9_ubwc_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED',
+    'unixnu_dpu9_cur_mode, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED',
+    'unixnu_disp_rej, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED',
+    'mode=%d ready=%u errs=%d uerr=%u',
 ):
     if needle not in diag:
         raise SystemExit(f'FAIL: BootDiagExport.c missing GPU telemetry contract {needle!r}')

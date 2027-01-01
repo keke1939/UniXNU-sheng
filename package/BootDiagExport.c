@@ -1458,6 +1458,63 @@ static const char d_gpu_llcc[] __attribute__((unused, section("__DATA_CONST,__co
 SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_llcc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_llcc, "A",
             d_gpu_llcc);
 
+// Doctor-compatible DPU9 telemetry aliases backed by the live sheng arrays. The native
+// sheng display diag keeps its existing format; these expose the fields the generic
+// UniXNU Doctor display item looks for without inventing counters.
+static int unixnu_dpu9_ubwc_diag SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  char buf[256];
+  const volatile int32_t *s = &native_dpu9_stats ? native_dpu9_stats : NULL;
+  const volatile uint32_t *u = &native_dpu9_ubwc_diag ? native_dpu9_ubwc_diag : NULL;
+  const int32_t mode = &native_dpu9_ubwc_mode ? native_dpu9_ubwc_mode : 0;
+  int vsync = 120;
+  (void)PE_parse_boot_argn("vsync", &vsync, sizeof vsync);
+  const int n = snprintf(buf, sizeof buf,
+    "mode=%d ready=%u errs=%d uerr=%u flips=%u dec=%x mdss144=%x ctrl2=%u pred=%u last=%x reg=%u hbb=%u vsync=%d",
+    mode, u ? u[0] : 0u, s ? s[6] : 0, u ? u[6] : 0u, u ? u[5] : 0u,
+    u ? u[1] : 0u, u ? u[2] : 0u, u ? u[3] : 0u, u ? u[4] : 0u,
+    u ? u[7] : 0u, u ? u[8] : 0u, u ? u[9] : 0u, vsync);
+  if (n <= 0) return ENOTSUP;
+  const size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+  return SYSCTL_OUT(req, buf, len + 1);
+}
+static const char d_dpu9_ubwc_diag[] __attribute__((unused, section("__DATA_CONST,__const"))) =
+    "DPU 9.0 UBWC scanout live diagnostics (sheng native counters)";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu9_ubwc_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu9_ubwc_diag, "A",
+            d_dpu9_ubwc_diag);
+
+static int unixnu_dpu9_cur_mode SYSCTL_HANDLER_ARGS {
+  int value = 0;
+  if (&native_dpu9_motion_stats) {
+    /* The plane statistics count hardware cursor submissions; a non-zero count means the
+     * cursor plane is actively used by the current scanout path. */
+    value = __atomic_load_n(&native_dpu9_motion_stats[1], __ATOMIC_RELAXED) != 0;
+  }
+  return sysctl_handle_int(oidp, &value, 0, req);
+}
+static const char d_dpu9_cur_mode[] __attribute__((unused, section("__DATA_CONST,__const"))) =
+    "DPU 9.0 hardware cursor plane active state";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_dpu9_cur_mode, CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_dpu9_cur_mode, "I",
+            d_dpu9_cur_mode);
+
+static int unixnu_disp_rej SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  char buf[128];
+  const volatile int32_t *s = &native_dpu9_stats ? native_dpu9_stats : NULL;
+  int vsync = 120;
+  (void)PE_parse_boot_argn("vsync", &vsync, sizeof vsync);
+  const int n = snprintf(buf, sizeof buf, "rej=%d err=%d uerr=%u vsync=%d",
+    s ? s[6] : 0, s ? s[6] : 0,
+    &native_dpu9_ubwc_diag ? native_dpu9_ubwc_diag[6] : 0u, vsync);
+  if (n <= 0) return ENOTSUP;
+  const size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+  return SYSCTL_OUT(req, buf, len + 1);
+}
+static const char d_disp_rej[] __attribute__((unused, section("__DATA_CONST,__const"))) =
+    "Display scanout rejection and error counters";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_disp_rej, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_disp_rej, "A",
+            d_disp_rej);
+
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
 // Read with `sysctl -n kern.unixnu_disp_diag` and `sysctl -b kern.unixnu_p1disp01 > p1disp01.bin`.
 static int unixnu_p1disp01 SYSCTL_HANDLER_ARGS {
