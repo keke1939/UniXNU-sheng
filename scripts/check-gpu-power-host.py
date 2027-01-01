@@ -379,3 +379,18 @@ if 'gGpuHfiReady' in rst_gate_expr:
 
 print('PASS: GpuPowerProbe sleep quiesce, heartbeat MMIO gating, GPU LLCC, gpu-preempt=1, gop-timed-present=1, and runtime DCVS wiring')
 
+# The UniXNU Doctor GPU item reads dedicated kern.unixnu_gpu_dcvs / unixnu_gpu_llcc OIDs
+# and expects the gpu-preempt=2 switch in the macOS board arguments.
+diag = (ROOT / 'package' / 'BootDiagExport.c').read_text()
+for needle in (
+    'unixnu_gpu_dcvs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED',
+    'unixnu_gpu_llcc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED',
+    'fail=%u/0x%x/0x%x',
+    'temp=na early_wakes=%u therm_caps=%u',
+):
+    if needle not in diag:
+        raise SystemExit(f'FAIL: BootDiagExport.c missing GPU telemetry contract {needle!r}')
+board = (ROOT / 'board.toml').read_text()
+if '"gpu-preempt=2"' not in board:
+    raise SystemExit('FAIL: board.toml is missing gpu-preempt=2')
+print('PASS: dedicated kern.unixnu_gpu_dcvs / kern.unixnu_gpu_llcc exports and gpu-preempt=2 board argument')

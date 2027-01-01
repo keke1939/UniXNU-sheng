@@ -1402,6 +1402,61 @@ extern uint32_t native_dpu9_motion_stats[7] __attribute__((weak_import));
 extern uint32_t native_dpu9_video_stats[15] __attribute__((weak_import));
 extern volatile int32_t native_dpu9_ubwc_mode __attribute__((weak_import));
 extern unsigned sheng_thermal_row(unsigned index, char *row, unsigned size) __attribute__((weak_import));
+extern volatile int32_t native_thermal_now[8] __attribute__((weak_import));
+
+// Dedicated GPU DCVS telemetry, matching the UniXNU Doctor GPU item. The sheng governor
+// publishes native_gpu_dcvs[15] (see GpuPowerProbe.cpp); this is a cached read-only view.
+static int unixnu_gpu_dcvs SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  static const uint32_t kGpuMHz[9] = {0u, 220u, 295u, 348u, 401u, 475u, 550u, 615u, 680u};
+  char buf[256];
+  const volatile uint32_t *d = &native_gpu_dcvs ? native_gpu_dcvs : NULL;
+  const volatile uint32_t *ex = &native_gpu_dcvs_extra ? native_gpu_dcvs_extra : NULL;
+  const unsigned lvl = d ? d[1] : 0u;
+  const unsigned mhz = lvl < 9u ? kGpuMHz[lvl] : 0u;
+  const int32_t mc = &native_thermal_now ? native_thermal_now[4] : (-2147483647 - 1);
+  int n;
+  if (mc == (-2147483647 - 1)) {
+    n = snprintf(buf, sizeof buf,
+      "lvl=%u mhz=%u busy=%u%% active_floor=0 eff_top=%u temp=na early_wakes=%u therm_caps=%u changes=%u failed=%u touch=%u wake=%u",
+      lvl, mhz, d ? d[4] : 0u, mhz, ex ? ex[1] : 0u, ex ? ex[3] : 0u,
+      d ? d[2] : 0u, d ? d[3] : 0u, d ? d[13] : 0u, d ? d[14] : 0u);
+  } else {
+    n = snprintf(buf, sizeof buf,
+      "lvl=%u mhz=%u busy=%u%% active_floor=0 eff_top=%u temp=%d.%dC early_wakes=%u therm_caps=%u changes=%u failed=%u touch=%u wake=%u",
+      lvl, mhz, d ? d[4] : 0u, mhz, mc / 1000, (mc < 0 ? -mc : mc) % 1000 / 100,
+      ex ? ex[1] : 0u, ex ? ex[3] : 0u,
+      d ? d[2] : 0u, d ? d[3] : 0u, d ? d[13] : 0u, d ? d[14] : 0u);
+  }
+  if (n <= 0) return ENOTSUP;
+  const size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+  return SYSCTL_OUT(req, buf, len + 1);
+}
+static const char d_gpu_dcvs[] __attribute__((unused, section("__DATA_CONST,__const"))) =
+    "Adreno 740 GPU DCVS level, busy share and thermal telemetry";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_dcvs, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_dcvs, "A",
+            d_gpu_dcvs);
+
+// Dedicated LLCC telemetry, using the same en=/fail= field format as the uke board so
+// UniXNU Doctor can verify en=1 and fail=0/0x0/0x0. The sheng LLCC/GBIF code publishes
+// native_gpu_llcc[16] in GpuPowerProbe.cpp; this read path never touches MMIO.
+static int unixnu_gpu_llcc SYSCTL_HANDLER_ARGS {
+#pragma unused(oidp, arg1, arg2)
+  if (!&native_gpu_llcc) return ENOTSUP;
+  char buf[256];
+  const volatile uint32_t *l = native_gpu_llcc;
+  const int n = snprintf(buf, sizeof buf,
+    "en=%u gpu_st=%u htw_st=%u reprog=%u ver=0x%x banks=%u gpu=0x%x->0x%x htw=0x%x->0x%x route=0x%x/0x%x fail=%u/0x%x/0x%x",
+    l[0], l[1], l[2], l[3], l[4], l[5], l[6], l[7], l[8],
+    l[9], l[10], l[11], l[12], l[13], l[14]);
+  if (n <= 0) return ENOTSUP;
+  const size_t len = (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1;
+  return SYSCTL_OUT(req, buf, len + 1);
+}
+static const char d_gpu_llcc[] __attribute__((unused, section("__DATA_CONST,__const"))) =
+    "Adreno 740 LLCC SCID 9/11 configuration and GBIF route telemetry";
+SYSCTL_PROC(_kern, OID_AUTO, unixnu_gpu_llcc, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, unixnu_gpu_llcc, "A",
+            d_gpu_llcc);
 
 // Live read-only display/GPU telemetry snapshot for SSH 120 Hz A/B benchmarking without rebooting into linux-log.
 // Read with `sysctl -n kern.unixnu_disp_diag` and `sysctl -b kern.unixnu_p1disp01 > p1disp01.bin`.
