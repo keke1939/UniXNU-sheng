@@ -203,7 +203,7 @@ jobs:
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           export HOMEBREW_NO_INSTALL_CLEANUP=1
-          echo "TOOLS $(date +%T) lld@20"; brew install --force-bottle --ignore-dependencies lld@20
+          echo "TOOLS $(date +%T) lld@22"; brew install --force-bottle --ignore-dependencies lld@22
           echo "TOOLS $(date +%T) bison"; brew install --force-bottle --ignore-dependencies bison
           echo "TOOLS $(date +%T) dtc"; brew install --force-bottle --ignore-dependencies dtc
           echo "TOOLS $(date +%T) mtools (small source build)"; brew install --ignore-dependencies mtools
@@ -214,20 +214,18 @@ jobs:
           chmod +x "$HOME/.local/bin/ipsw"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/glslang.tar.gz" "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
           tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$HOME/.local/glslang"
-          LLVM_PREFIX="$(brew --prefix llvm@20)"
-          LLD_PREFIX="$(brew --prefix lld@20)"
+          LLVM_PREFIX="$(brew --prefix llvm@22)"
+          LLD_PREFIX="$(brew --prefix lld@22)"
           BISON_PREFIX="$(brew --prefix bison)"
           # Upstream build scripts also probe the unversioned Homebrew prefixes.
           ln -sfn "$LLVM_PREFIX" "$(brew --prefix llvm)"
           ln -sfn "$LLD_PREFIX" "$(brew --prefix lld)"
-          export PATH="$HOME/.local/bin:$HOME/.local/glslang/bin:$LLD_PREFIX/bin:$LLVM_PREFIX/bin:$BISON_PREFIX/bin:$HOME/.cargo/bin:$PATH"
+          export PATH="$HOME/.local/bin:$HOME/.local/glslang/bin:$BISON_PREFIX/bin:$HOME/.cargo/bin:$PATH"
           {
             echo "$HOME/.cargo/bin"
             echo "$HOME/.local/bin"
             echo "$HOME/.local/glslang/bin"
-            echo "$LLD_PREFIX/bin"
             echo "$BISON_PREFIX/bin"
-            echo "$LLVM_PREFIX/bin"
           } >> "$GITHUB_PATH"
           TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
           mkdir -p "$TOOLCHAIN_DIR"
@@ -269,7 +267,7 @@ jobs:
           "$TOOLCHAIN_DIR/llvm-objcopy" --version | head -n 2
           ipsw version || true
           glslangValidator --version | head -n 3 || true
-          brew list --versions lld@20 dtc bison mtools
+          brew list --versions lld@22 dtc bison mtools
       - name: Identify kernel SDK cache
         id: kernel-sdk
         env:
@@ -375,7 +373,7 @@ jobs:
           retention-days: 1
 
       - name: Save build inputs
-        if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        if: always() && (steps.build-images.outcome == 'success' || steps.build-images.outcome == 'failure') && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: sheng-macos27-nativemetal-v2-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
@@ -388,7 +386,7 @@ jobs:
             device/.cache/firmware
 
       - name: Save kernel compile records
-        if: always() && steps.build-images.outcome == 'success' && steps.kernel-cache.outputs.cache-hit != 'true'
+        if: always() && (steps.build-images.outcome == 'success' || steps.build-images.outcome == 'failure') && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           key: ${{ steps.kernel-sdk.outputs.key }}-${{ github.run_id }}
