@@ -217,6 +217,9 @@ jobs:
           LLVM_PREFIX="$(brew --prefix llvm@20)"
           LLD_PREFIX="$(brew --prefix lld@20)"
           BISON_PREFIX="$(brew --prefix bison)"
+          # Upstream build scripts also probe the unversioned Homebrew prefixes.
+          ln -sfn "$LLVM_PREFIX" "$(brew --prefix llvm)"
+          ln -sfn "$LLD_PREFIX" "$(brew --prefix lld)"
           export PATH="$HOME/.local/bin:$HOME/.local/glslang/bin:$LLD_PREFIX/bin:$LLVM_PREFIX/bin:$BISON_PREFIX/bin:$HOME/.cargo/bin:$PATH"
           {
             echo "$HOME/.cargo/bin"
