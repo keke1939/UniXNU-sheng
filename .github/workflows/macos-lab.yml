@@ -200,10 +200,15 @@ jobs:
           set -euo pipefail
           # The macos-26-intel image already provides Xcode 26.6 / iPhoneOS 26.5, clang, cmake, ninja,
           # pkgconf, zstd, unifdef, rustup and Homebrew llvm@20. Only add what the official XNU/UEFI build lacks.
-          brew install --force-bottle lld@20
-          brew install --force-bottle dtc
-          brew install --force-bottle bison
-          brew install mtools
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          export HOMEBREW_NO_INSTALL_CLEANUP=1
+          echo "TOOLS $(date +%T) lld@20"; brew install --force-bottle --ignore-dependencies lld@20
+          echo "TOOLS $(date +%T) bison"; brew install --force-bottle --ignore-dependencies bison
+          echo "TOOLS $(date +%T) libyaml (small source build)"; brew install --ignore-dependencies libyaml
+          echo "TOOLS $(date +%T) dtc"; brew install --force-bottle --ignore-dependencies dtc
+          echo "TOOLS $(date +%T) mtools (small source build)"; brew install --ignore-dependencies mtools
+          echo "TOOLS $(date +%T) brew helpers done"
           mkdir -p "$HOME/.local/bin" "$HOME/.local/glslang"
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
           tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$HOME/.local/bin" ipsw
