@@ -195,22 +195,22 @@ jobs:
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
-      - name: Install build tools (probe only)
+      - name: Install build tools (probe2 only)
         run: |
           set -u
-          echo "PROBE uname: $(uname -a)"
-          sw_vers
-          xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          for t in clang clang++ xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd bison pkgconf rustup cargo rustc go glslangValidator glslc glslang brew lld lld-link ld64.lld llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-ar llvm-ranlib llvm-readelf llvm-otool; do p=$(command -v "$t" 2>/dev/null || true); printf 'PROBE tool %-20s %s\n' "$t" "${p:-MISSING}"; done
-          for f in llvm llvm@20 lld lld@20 dtc mtools bison unifdef glslang ipsw openssl@3 rustup cmake; do printf 'PROBE brewprefix %-12s ' "$f"; brew --prefix "$f" 2>&1 | tr '\n' ' '; echo; done
-          LLVM20="$(brew --prefix llvm@20 2>/dev/null || true)"
-          echo "PROBE llvm20=$LLVM20"
-          if [ -d "$LLVM20/bin" ]; then echo "PROBE llvm20 bin listing:"; ls -1 "$LLVM20/bin"; fi
-          echo "PROBE brew list:"; brew list --formula 2>/dev/null | tr '\n' ' '; echo
-          echo "PROBE rustup toolchain list:"; rustup toolchain list 2>&1 || true
-          echo "PROBE df:"; df -h /
-          exit 42
+          echo "PROBE2 start"
+          for d in /usr/local/opt/llvm@22 /usr/local/opt/llvm@20 /usr/local/opt/rustup /usr/local/opt/openssl@3; do echo "PROBE2 dir $d"; ls "$d/bin" 2>&1 | grep -Ei 'lld|ld64|glsl|^clang$|llvm-(lib|rc|nm|objcopy)$' || true; done
+          echo "PROBE2 xcrun lld-link: $(xcrun --find lld-link 2>&1 || true)"
+          echo "PROBE2 bison: $(/usr/bin/bison --version 2>&1 | head -1)"
+          echo "PROBE2 unifdef: $(/usr/bin/unifdef -V 2>&1 | head -1)"
+          echo "PROBE2 find special tools:"
+          find /usr/local /Applications/Xcode_26.6.app /Library/Developer /Users/runner -maxdepth 7 \( -name 'lld-link' -o -name 'ld64.lld' -o -name 'glslangValidator' -o -name 'glslc' -o -name 'go' -o -name 'dtc' -o -name 'mcopy' \) 2>/dev/null | head -40 || true
+          echo "PROBE2 env PATH=$PATH"
+          echo "PROBE2 rust-toolchain files in NativeMetal:"; cat NativeMetal/rust-toolchain.toml 2>/dev/null || true
+          echo "PROBE2 brew config:"; brew config 2>&1 | grep -Ei 'HOMEBREW_PREFIX|OS:|CPU:|macOS|Clang|Xcode' || true
+          echo "PROBE2 network HEADs:"
+          for u in "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-macOS-X64.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/clang+llvm-20.1.8-x86_64-apple-darwin.tar.xz" "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_darwin_x86_64.tar.gz" "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_darwin_amd64.tar.gz"; do code=$(curl -sIL --max-time 25 -o /dev/null -w '%{http_code} %{size_download} %{url_effective}' "$u" || true); echo "PROBE2 HEAD $code <= $u"; done
+          exit 43
       - name: Identify kernel SDK cache
         id: kernel-sdk
         env:
