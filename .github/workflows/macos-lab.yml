@@ -195,22 +195,74 @@ jobs:
             device/drivers/Ath12kWifi/deps
             device/.cache/firmware
 
-      - name: Install build tools (probe2 only)
+      - name: Install build tools (macos-26-intel preinstalled + prebuilt helpers)
         run: |
-          set -u
-          echo "PROBE2 start"
-          for d in /usr/local/opt/llvm@22 /usr/local/opt/llvm@20 /usr/local/opt/rustup /usr/local/opt/openssl@3; do echo "PROBE2 dir $d"; ls "$d/bin" 2>&1 | grep -Ei 'lld|ld64|glsl|^clang$|llvm-(lib|rc|nm|objcopy)$' || true; done
-          echo "PROBE2 xcrun lld-link: $(xcrun --find lld-link 2>&1 || true)"
-          echo "PROBE2 bison: $(/usr/bin/bison --version 2>&1 | head -1)"
-          echo "PROBE2 unifdef: $(/usr/bin/unifdef -V 2>&1 | head -1)"
-          echo "PROBE2 find special tools:"
-          find /usr/local /Applications/Xcode_26.6.app /Library/Developer /Users/runner -maxdepth 7 \( -name 'lld-link' -o -name 'ld64.lld' -o -name 'glslangValidator' -o -name 'glslc' -o -name 'go' -o -name 'dtc' -o -name 'mcopy' \) 2>/dev/null | head -40 || true
-          echo "PROBE2 env PATH=$PATH"
-          echo "PROBE2 rust-toolchain files in NativeMetal:"; cat NativeMetal/rust-toolchain.toml 2>/dev/null || true
-          echo "PROBE2 brew config:"; brew config 2>&1 | grep -Ei 'HOMEBREW_PREFIX|OS:|CPU:|macOS|Clang|Xcode' || true
-          echo "PROBE2 network HEADs:"
-          for u in "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-macOS-X64.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/clang+llvm-20.1.8-x86_64-apple-darwin.tar.xz" "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_darwin_x86_64.tar.gz" "https://github.com/blacktop/ipsw/releases/latest/download/ipsw_darwin_amd64.tar.gz"; do code=$(curl -sIL --max-time 25 -o /dev/null -w '%{http_code} %{size_download} %{url_effective}' "$u" || true); echo "PROBE2 HEAD $code <= $u"; done
-          exit 43
+          set -euo pipefail
+          # The macos-26-intel image already provides Xcode 26.6 / iPhoneOS 26.5, clang, cmake, ninja,
+          # pkgconf, zstd, unifdef, rustup and Homebrew llvm@20. Only add what the official XNU/UEFI build lacks.
+          brew install --force-bottle lld@20
+          brew install --force-bottle dtc
+          brew install --force-bottle bison
+          brew install mtools
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/glslang"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/ipsw.tar.gz" "https://github.com/blacktop/ipsw/releases/download/v3.1.764/ipsw_3.1.764_macOS_x86_64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ipsw.tar.gz" -C "$HOME/.local/bin" ipsw
+          chmod +x "$HOME/.local/bin/ipsw"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/glslang.tar.gz" "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz"
+          tar -xzf "$RUNNER_TEMP/glslang.tar.gz" -C "$HOME/.local/glslang"
+          LLVM_PREFIX="$(brew --prefix llvm@20)"
+          LLD_PREFIX="$(brew --prefix lld@20)"
+          BISON_PREFIX="$(brew --prefix bison)"
+          export PATH="$HOME/.local/bin:$HOME/.local/glslang/bin:$LLD_PREFIX/bin:$LLVM_PREFIX/bin:$BISON_PREFIX/bin:$HOME/.cargo/bin:$PATH"
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$HOME/.local/bin"
+            echo "$HOME/.local/glslang/bin"
+            echo "$LLD_PREFIX/bin"
+            echo "$BISON_PREFIX/bin"
+            echo "$LLVM_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+          echo "Resolved tool paths:"
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd bison pkgconf rustup glslang glslangValidator; do
+            printf '  %-20s %s\n' "$t" "$(command -v "$t" || echo MISSING)"
+          done
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool mformat mcopy ipsw unifdef zstd bison pkgconf rustup glslang glslangValidator; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -x "$TOOLCHAIN_DIR/$t" ] || { echo "missing LLVM tool: $TOOLCHAIN_DIR/$t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+          "$TOOLCHAIN_DIR/lld-link" --version
+          "$TOOLCHAIN_DIR/llvm-objcopy" --version | head -n 2
+          ipsw version || true
+          glslangValidator --version | head -n 3 || true
+          brew list --versions lld@20 dtc bison mtools
       - name: Identify kernel SDK cache
         id: kernel-sdk
         env:
